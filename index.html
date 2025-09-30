@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1.0,user-scalable=no" />
+<title>円周率アリ行列（常時マウス追従ON）</title>
+<style>
+  :root{
+    --bg:#f7f8fa; --ink:#0f172a; --muted:#64748b;
+    --panel:#ffffff; --ring:#e5e7eb; --shadow:0 10px 30px rgba(0,0,0,.12);
+    --radius:18px;
+  }
+  *{box-sizing:border-box; touch-action:none}
+  html,body{height:100%;margin:0}
+  body{background:var(--bg); color:var(--ink); font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+        "Hiragino Kaku Gothic ProN","BIZ UDGothic","Noto Sans JP", Arial, sans-serif; overflow:hidden}
+
+  #wrap{position:relative; width:100vw; height:100vh; overflow:hidden}
+
+  /* レイヤー順：巣(0) < キャンバス(2) なので「3」が前面 */
+  .pulse{
+    position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
+    width:min(22vw,180px); aspect-ratio:1/1; border-radius:999px;
+    background: radial-gradient(circle, rgba(17,24,39,.10) 0%, rgba(17,24,39,0) 60%);
+    animation:breathe 2.4s ease-in-out infinite; pointer-events:none; z-index:0;
+  }
+  .nest{
+    position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
+    width:min(8vw,72px); aspect-ratio:1/1; border-radius:999px;
+    background:#111; box-shadow: inset 0 0 10px rgba(255,255,255,.06), 0 6px 18px rgba(0,0,0,.25);
+    outline: 4px solid rgba(0,0,0,.05);
+    pointer-events:none; z-index:0;
+  }
+  canvas{position:absolute; inset:0; width:100%; height:100%; display:block; z-index:2;}
+  @keyframes breathe{0%,100%{transform:translate(-50%,-50%) scale(1.00)}50%{transform:translate(-50%,-50%) scale(1.06)}}
+
+  .panel{
+    position:absolute; right:14px; top:14px; background:var(--panel); border:1px solid var(--ring);
+    border-radius:var(--radius); box-shadow:var(--shadow); padding:10px 12px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; z-index:3;
+  }
+  .group{display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted)}
+  input[type="range"]{width:120px}
+  .btn{padding:8px 12px; border-radius:12px; border:1px solid var(--ring); background:#fff; cursor:pointer; font-weight:600; font-size:12px;}
+  .btn:active{transform:translateY(1px)}
+  .hint{
+    position:absolute; left:50%; top:calc(50% + min(10vw,90px)); transform:translateX(-50%);
+    font-size:14px; color:var(--muted); user-select:none; text-align:center;
+    background:rgba(255,255,255,.7); padding:6px 10px; border-radius:999px; border:1px solid var(--ring);
+    backdrop-filter: blur(6px); z-index:3;
+  }
+</style>
+</head>
+<body>
+  <div id="wrap">
+    <div class="pulse"></div>
+    <div class="nest" id="nest" aria-hidden="true"></div>
+    <canvas id="c"></canvas>
+
+    <div class="hint" id="hint">⚫️の近くをクリック→マウス移動で「3.1415…」。もう一度クリックで停止（Escでも可）</div>
+
+    <div class="panel" role="group" aria-label="操作">
+      <div class="group">サイズ <input id="size" type="range" min="10" max="42" step="1" value="22" /></div>
+      <div class="group">間隔 <input id="gap" type="range" min="6" max="60" step="1" value="26" /></div>
+      <button id="stop" class="btn">停止</button>
+      <button id="clear" class="btn">消す</button>
+    </div>
+  </div>
+
+<script>
+(function(){
+  const wrap = document.getElementById('wrap');
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const DPR = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+
+  // サイズ合わせ（wrap基準）
+  function resize(){
+    const w = wrap.clientWidth, h = wrap.clientHeight;
+    canvas.width = w * DPR; canvas.height = h * DPR;
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+    redraw();
+  }
+  new ResizeObserver(resize).observe(wrap);
+
+  // ==== 安定版 π 生成（BigIntスピゴット / Gibbons）====
+  function piDigitsBig(count){
+    let q=1n, r=0n, t=1n, k=1n, n=3n, l=3n;
+    let out = '';
+    for (let i=0; i<count; i++){
+      if (4n*q + r - t < n*t){
+        out += n.toString();
+        const nr = 10n * (r - n*t);
+        const nn = ((10n*(3n*q + nr)) / t) - 10n*n;
+        q = 10n*q; r = nr; n = nn;
+      } else {
+        const nn = (q*(7n*k) + 2n + r*l) / (t*l);
+        const nr = (2n*q + r) * l;
+        q = q*k; t = t*l; l = l + 2n; k = k + 1n;
+        r = nr; n = nn;
+      }
+    }
+    return out;
+  }
+  const PI_DIGITS = piDigitsBig(5000);
+  const PI_STREAM = PI_DIGITS[0] + '.' + PI_DIGITS.slice(1);
+
+  // 状態
+  const dots = [];
+  let nextIndex = 0;
+  let dragging = false;   // 実際に描画中か
+  let armed = false;      // PCのマウス追従：クリックでON/OFF
+  let lastPos = null;
+  let gap = +document.getElementById('gap').value;
+  let size = +document.getElementById('size').value;
+
+  function center(){
+    const rect = canvas.getBoundingClientRect();
+    return { x: rect.width/2, y: rect.height/2 };
+  }
+  const nestR = ()=> document.getElementById('nest').getBoundingClientRect().width / 2;
+  function distance(a,b){ const dx=a.x-b.x, dy=a.y-b.y; return Math.hypot(dx,dy); }
+
+  function addDotAt(pos){
+    if (nextIndex >= PI_STREAM.length) return;
+    const ch = PI_STREAM[nextIndex++];
+    dots.push({ x: pos.x, y: pos.y, ch, size });
+  }
+
+  function redraw(){
+    const {width:w, height:h} = canvas;
+    ctx.clearRect(0,0,w,h);
+    for (const d of dots) drawAnt(d);
+  }
+
+  function drawAnt(d){
+    const r = d.size/2;
+    ctx.save(); ctx.translate(d.x, d.y);
+    // 影
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    ctx.beginPath(); ctx.ellipse(2, r*0.24, r*0.9, r*0.5, 0, 0, Math.PI*2); ctx.fill();
+    // 本体
+    ctx.fillStyle = '#111827';
+    ctx.beginPath(); ctx.arc(0,0,r,0,Math.PI*2); ctx.fill();
+    // ラベル
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `bold ${Math.floor(r*1.1)}px ui-sans-serif, system-ui, -apple-system, "Segoe UI", "BIZ UDGothic", "Noto Sans JP", Arial`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    if (d.ch === '.'){ ctx.beginPath(); ctx.arc(0,0,Math.max(2, r*0.18),0,Math.PI*2); ctx.fill(); }
+    else { ctx.fillText(d.ch, 0, 0.5); }
+    ctx.restore();
+  }
+
+  function startAt(pos){
+    dragging = true;
+    lastPos = pos;
+    if (dots.length === 0){ addDotAt(pos); redraw(); } // 最初の「3」
+  }
+  function stepTo(pos){
+    if (!dragging) return;
+    const dist = distance(lastPos, pos);
+    if (dist >= gap){
+      const steps = Math.floor(dist / gap);
+      for (let i=1; i<=steps; i++){
+        const t = i * gap / dist;
+        addDotAt({ x: lastPos.x + (pos.x - lastPos.x) * t,
+                   y: lastPos.y + (pos.y - lastPos.y) * t });
+      }
+      lastPos = pos; redraw();
+    }
+  }
+  function stopDraw(){ dragging = false; }
+
+  function getPos(e){
+    const rect = canvas.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  }
+  function onNestArea(p){
+    const c = center();
+    return distance(p, c) <= nestR() + 6;
+  }
+
+  // ==== 入力処理 ====
+  // PC（マウス）：巣の近くをクリックでarmed ON & 開始、再クリックで停止
+  canvas.addEventListener('pointerdown', (e)=>{
+    const p = getPos(e);
+    if (e.pointerType === 'mouse'){
+      if (!armed){
+        if (!onNestArea(p)) return;
+        armed = true; startAt(center());
+      } else {
+        armed = false; stopDraw();
+      }
+    } else {
+      // タッチ/ペン：ドラッグ式
+      if (!onNestArea(p)) return;
+      canvas.setPointerCapture(e.pointerId);
+      startAt(center());
+    }
+  });
+
+  canvas.addEventListener('pointermove', (e)=>{
+    const pos = getPos(e);
+    if (e.pointerType === 'mouse'){
+      if (armed) stepTo(pos);
+    } else {
+      if (dragging) stepTo(pos);
+    }
+  });
+
+  canvas.addEventListener('pointerup', (e)=>{
+    if (e.pointerType !== 'mouse'){
+      if (dragging){ canvas.releasePointerCapture(e.pointerId); stopDraw(); }
+    }
+  });
+  canvas.addEventListener('pointercancel', ()=> stopDraw());
+
+  // UI
+  document.getElementById('size').addEventListener('input', (e)=>{ size = +e.target.value; });
+  document.getElementById('gap').addEventListener('input', (e)=>{ gap = +e.target.value; });
+  document.getElementById('clear').addEventListener('click', ()=>{ dots.length = 0; nextIndex = 0; redraw(); });
+  document.getElementById('stop').addEventListener('click', ()=>{ armed = false; stopDraw(); });
+  window.addEventListener('keydown', (e)=>{ if (e.key === 'Escape'){ armed = false; stopDraw(); } });
+
+  // 起動
+  resize();
+})();
+</script>
+</body>
+</html>
